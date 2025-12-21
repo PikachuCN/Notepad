@@ -1,0 +1,358 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>在线记事本</title>
+    <meta charset="UTF-8">
+    <link href="https://cdn.quilljs.com/1.3.6/quill.snow.css" rel="stylesheet">
+    <style>
+        html, body {
+            margin: 0;
+            padding: 0;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #editor {
+            height: calc(100vh - 42px);
+            margin: 0;
+        }
+        .ql-editor {
+            font-size: 16px;
+            min-height: 100%;
+        }
+
+        .ql-toolbar.ql-snow {
+            border-top: none;
+            border-left: none;
+            border-right: none;
+            padding: 8px;
+        }
+        .ql-container.ql-snow {
+            border: none;
+        }
+        #tabs-container {
+            background: #f3f3f3;
+            border-bottom: 1px solid #ccc;
+        }
+        #tabs {
+            display: flex;
+            padding: 5px 5px 0 5px;
+            overflow-x: auto;
+        }
+        #tab-list {
+            display: flex;
+            flex-grow: 1;
+        }
+        .tab {
+            padding: 8px 15px;
+            background: #e3e3e3;
+            border: 1px solid #ccc;
+            border-bottom: none;
+            margin-right: 5px;
+            border-radius: 4px 4px 0 0;
+            cursor: pointer;
+            position: relative;
+            user-select: none;
+        }
+        .tab.active {
+            background: white;
+            margin-bottom: -1px;
+            padding-bottom: 9px;
+        }
+        .tab-close {
+            margin-left: 8px;
+            color: #999;
+            cursor: pointer;
+        }
+        #new-tab {
+            padding: 8px 12px;
+            background: #e3e3e3;
+            border: 1px solid #ccc;
+            border-bottom: none;
+            border-radius: 4px 4px 0 0;
+            cursor: pointer;
+        }
+        #editor {
+            height: calc(100vh - 85px);
+        }
+    </style>
+</head>
+<body>
+    <div id="tabs-container">
+        <div id="tabs">
+            <div id="tab-list"></div>
+            <button id="new-tab">+</button>
+        </div>
+    </div>
+    <div id="editor"></div>
+
+    <script src="https://cdn.quilljs.com/1.3.6/quill.js"></script>
+    <script src="https://code.jquery.com/jquery-3.6.0.min.js"></script>
+    <script>
+        var quill = new Quill('#editor', {
+            theme: 'snow',
+            modules: {
+                toolbar: {
+                    container: [
+                        [{ 'header': [1, 2, 3, false] }],
+                        ['bold', 'italic', 'underline'],
+                        ['image']
+                    ],
+                    handlers: {
+                        'image': function() {
+                            const input = document.createElement('input');
+                            input.setAttribute('type', 'file');
+                            input.setAttribute('accept', 'image/*');
+                            input.click();
+
+                            input.onchange = function() {
+                                const file = input.files[0];
+                                if (file) {
+                                    uploadFile(file);
+                                }
+                            };
+                        }
+                    }
+                }
+            }
+        });
+
+        // 处理文件拖放
+        quill.root.addEventListener('drop', function(event) {
+            event.preventDefault();
+            const files = event.dataTransfer.files;
+            handleFiles(files);
+        });
+
+        // 处理文件粘贴
+        document.addEventListener('paste', function(event) {
+            const items = (event.clipboardData || event.originalEvent.clipboardData).items;
+            for (let item of items) {
+                if (item.kind === 'file') {
+                    const file = item.getAsFile();
+                    handleFiles([file]);
+                }
+            }
+        });
+
+        function handleFiles(files) {
+            for (let file of files) {
+                if (file.type.startsWith('image/')) {
+                    const reader = new FileReader();
+                    reader.onload = function(e) {
+                        uploadPastedImage(e.target.result);
+                    };
+                    reader.readAsDataURL(file);
+                } else {
+                    uploadFile(file);
+                }
+            }
+        }
+
+        function uploadFile(file) {
+            const formData = new FormData();
+            formData.append('file', file);
+
+            $.ajax({
+                url: '/upload/file',
+                type: 'POST',
+                data: formData,
+                processData: false,
+                contentType: false,
+                success: function(response) {
+                    if (response.success) {
+                        const range = quill.getSelection(true);
+                        if (file.type.startsWith('image/')) {
+                            quill.insertEmbed(range.index, 'image', response.url);
+                        } else {
+                            const text = `📎 ${response.filename}`;
+                            quill.insertText(range.index, text, 'link', response.url);
+                            quill.insertText(range.index + text.length, ' ', 'normal');
+                        }
+                    } else {
+                        alert(response.error || '上传失败');
+                    }
+                },
+                error: function() {
+                    alert('上传失败');
+                }
+            });
+        }
+
+        function uploadPastedImage(dataUrl) {
+            $.ajax({
+                url: '/upload/paste',
+                type: 'POST',
+                data: JSON.stringify({ image: dataUrl }),
+                contentType: 'application/json',
+                success: function(response) {
+                    if (response.success) {
+                        const range = quill.getSelection(true);
+                        quill.insertEmbed(range.index, 'image', response.url);
+                    } else {
+                        alert(response.error || '上传失败');
+                    }
+                },
+                error: function() {
+                    alert('上传失败');
+                }
+            });
+        }
+
+        // 自动保存功能
+        let saveTimeout;
+        quill.on('text-change', function() {
+            clearTimeout(saveTimeout);
+            saveTimeout = setTimeout(saveContent, 1000);
+        });
+
+        function saveContent() {
+            let content = quill.root.innerHTML;
+            $.ajax({
+                url: '/save',
+                type: 'POST',
+                data: JSON.stringify({
+                    content: content,
+                    noteId: tabs.current
+                }),
+                contentType: 'application/json',
+                success: function(response) {
+                    console.log('内容已保存');
+                }
+            });
+        }
+
+        const tabs = {
+            list: JSON.parse(localStorage.getItem('tabs') || '[]'),
+            current: localStorage.getItem('currentTab') || null,
+
+            init() {
+                if (this.list.length === 0) {
+                    this.createTab(false); // Don't load content on first init
+                }
+
+                const urlParams = new URLSearchParams(window.location.search);
+                const noteIdFromUrl = urlParams.get('note');
+
+                if (noteIdFromUrl) {
+                    if (!this.list.find(tab => tab.id === noteIdFromUrl)) {
+                        this.list.push({
+                            id: noteIdFromUrl,
+                            name: `笔记 ${noteIdFromUrl.slice(0, 6)}`
+                        });
+                    }
+                    this.current = noteIdFromUrl;
+                }
+
+                this.render();
+                this.bindEvents();
+
+                if (this.current) {
+                    this.loadContent(this.current);
+                } else if (this.list.length > 0) {
+                    this.current = this.list[0].id;
+                    this.loadContent(this.current);
+                }
+            },
+
+            createTab(switchAndLoad = true) {
+                const id = Math.random().toString(36).substr(2, 9);
+                const name = `笔记 ${id.slice(0, 6)}`;
+                this.list.push({ id, name });
+                this.current = id;
+                this.save();
+                this.render();
+                if (switchAndLoad) {
+                    this.loadContent(id, true);
+                }
+            },
+
+            closeTab(id) {
+                const index = this.list.findIndex(tab => tab.id === id);
+                if (index > -1) {
+                    this.list.splice(index, 1);
+                    if (this.current === id) {
+                        this.current = this.list[Math.max(0, index - 1)]?.id || null;
+                    }
+                    this.save();
+                    this.render();
+                    if (this.current) {
+                        this.loadContent(this.current);
+                    } else if (this.list.length === 0) {
+                        quill.setContents([]);
+                        window.history.replaceState({}, '', window.location.pathname);
+                    } else {
+                       this.createTab();
+                    }
+                }
+            },
+
+            switchTab(id) {
+                this.current = id;
+                this.save();
+                this.render();
+                this.loadContent(id);
+            },
+
+            loadContent(id, isNew = false) {
+                const url = new URL(window.location.href);
+                url.searchParams.set('note', id);
+                window.history.replaceState({}, '', url.toString());
+
+                if (isNew) {
+                    quill.setContents([]);
+                    return;
+                }
+
+                $.ajax({
+                    url: `/note/${id}`,
+                    type: 'GET',
+                    success: function(response) {
+                        quill.setContents([]);
+                        quill.clipboard.dangerouslyPasteHTML(0, response);
+                    },
+                    error: function() {
+                        // If note not found on server, treat as new
+                        quill.setContents([]);
+                    }
+                });
+            },
+
+            save() {
+                localStorage.setItem('tabs', JSON.stringify(this.list));
+                localStorage.setItem('currentTab', this.current);
+            },
+
+            render() {
+                const container = document.getElementById('tab-list');
+                container.innerHTML = this.list.map(tab => `
+                    <div class="tab ${tab.id === this.current ? 'active' : ''}" 
+                         data-id="${tab.id}">
+                        ${tab.name}
+                        <span class="tab-close">×</span>
+                    </div>
+                `).join('');
+            },
+
+            bindEvents() {
+                document.getElementById('new-tab').addEventListener('click', () => this.createTab());
+                
+                document.getElementById('tab-list').addEventListener('click', (e) => {
+                    const tab = e.target.closest('.tab');
+                    if (!tab) return;
+                    
+                    if (e.target.classList.contains('tab-close')) {
+                        e.stopPropagation();
+                        this.closeTab(tab.dataset.id);
+                    } else {
+                        this.switchTab(tab.dataset.id);
+                    }
+                });
+            }
+        };
+
+        // 初始化选项卡
+        tabs.init();
+    </script>
+</body>
+</html>
